@@ -60,6 +60,28 @@ def collect_after_bootstrap(commits, boundary):
     return commits[boundary_index + 1 :]
 
 
+def workflow_job(workflow, job_name):
+    matches = list(re.finditer(r"(?m)^  ([a-z][a-z-]+):\s*$", workflow))
+    for index, match in enumerate(matches):
+        if match.group(1) == job_name:
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(workflow)
+            return workflow[match.start() : end]
+    raise AssertionError(f"workflow job is missing: {job_name}")
+
+
+def evaluate_release_admission(expression, event_name, ref):
+    match = re.fullmatch(
+        r"github\.ref == '([^']+)' && "
+        r"\(github\.event_name == '([^']+)' \|\| "
+        r"github\.event_name == '([^']+)'\)",
+        expression,
+    )
+    if match is None:
+        raise AssertionError(f"unsupported release admission expression: {expression}")
+    expected_ref, first_event, second_event = match.groups()
+    return ref == expected_ref and event_name in (first_event, second_event)
+
+
 def validate_repository_state(config, manifest, version_document, version_text):
     updater_spec(config)
     if not isinstance(version_document, dict):
@@ -89,6 +111,92 @@ class ReleasePleaseConfigTest(unittest.TestCase):
         cls.version_document = read_json(VERSION_JSON_PATH)
         cls.version_text = VERSION_TEXT_PATH.read_text(encoding="utf-8")
         cls.workflow = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+
+    def test_release_workflow_dispatch_and_job_admission_are_master_only(self):
+        trigger_section = self.workflow.split("\njobs:\n", 1)[0]
+        self.assertEqual(
+            trigger_section,
+            "name: Android release\n\n"
+            "on:\n"
+            "  push:\n"
+            "    branches: [master]\n"
+            "  workflow_dispatch:\n\n"
+            "permissions:\n"
+            "  contents: read\n",
+        )
+
+        release_job = workflow_job(self.workflow, "release-please")
+        condition = re.search(
+            r"(?m)^    if: \$\{\{ (.+) \}\}$",
+            release_job,
+        )
+        self.assertIsNotNone(condition)
+        expression = condition.group(1)
+        for event_name in ("push", "workflow_dispatch"):
+            with self.subTest(event_name=event_name, ref="refs/heads/master"):
+                self.assertTrue(
+                    evaluate_release_admission(
+                        expression,
+                        event_name,
+                        "refs/heads/master",
+                    )
+                )
+            for ref in (
+                "refs/heads/dev",
+                "refs/heads/feature/android",
+                "refs/tags/master",
+                "refs/pull/42/merge",
+            ):
+                with self.subTest(event_name=event_name, ref=ref):
+                    self.assertFalse(
+                        evaluate_release_admission(expression, event_name, ref)
+                    )
+        for event_name in ("pull_request", "workflow_run", "schedule", "unknown"):
+            with self.subTest(event_name=event_name, ref="refs/heads/master"):
+                self.assertFalse(
+                    evaluate_release_admission(
+                        expression,
+                        event_name,
+                        "refs/heads/master",
+                    )
+                )
+
+        dependencies = {
+            "stable-build": ("release-please",),
+            "stable-sign": ("release-please", "stable-build"),
+            "stable-evidence": ("release-please", "stable-sign"),
+            "stable-public-probe": (
+                "release-please",
+                "stable-build",
+                "stable-evidence",
+            ),
+            "stable-mutate": (
+                "release-please",
+                "stable-build",
+                "stable-evidence",
+                "stable-public-probe",
+            ),
+        }
+        for job_name, expected_needs in dependencies.items():
+            with self.subTest(job=job_name):
+                job = workflow_job(self.workflow, job_name)
+                needs = re.search(r"(?m)^    needs: (.+)$", job)
+                self.assertIsNotNone(needs)
+                actual_needs = tuple(
+                    item.strip()
+                    for item in needs.group(1).strip("[]").split(",")
+                )
+                self.assertEqual(actual_needs, expected_needs)
+
+        role_assertion = (
+            "run: python scripts/release/release_roles.py assert-ref "
+            '--role stable --ref "$GITHUB_REF"'
+        )
+        self.assertIn(role_assertion, release_job)
+        self.assertLess(
+            release_job.index(role_assertion),
+            release_job.index("googleapis/release-please-action@"),
+        )
 
     def test_pinned_workflow_and_preserved_release_settings(self):
         self.assertIn(

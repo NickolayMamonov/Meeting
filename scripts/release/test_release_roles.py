@@ -115,6 +115,21 @@ class ReleaseRolesTest(unittest.TestCase):
         self.assertIn("expected refs/heads/master", output.getvalue())
         self.assertIn("observed refs/heads/dev", output.getvalue())
 
+    def test_stable_role_accepts_only_the_master_head_ref(self):
+        assert_ref(ReleaseRole.STABLE, "refs/heads/master")
+        for ref in (
+            "refs/heads/dev",
+            "refs/heads/feature/android",
+            "refs/tags/master",
+            "refs/remotes/origin/master",
+            "refs/pull/42/merge",
+        ):
+            with self.subTest(ref=ref), self.assertRaisesRegex(
+                ReleaseRolesError,
+                "expected refs/heads/master",
+            ):
+                assert_ref(ReleaseRole.STABLE, ref)
+
     def test_rejects_noncanonical_branches_identically_at_authority_boundary(self):
         invalid_branches = (
             "dev/.hidden",
