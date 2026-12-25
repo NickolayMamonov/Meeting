@@ -49,6 +49,29 @@ Please and Android version process, not manually by promotion. A source merge
 or version change does not itself authorize proof execution, functional
 acceptance, or publication.
 
+## Manually starting the stable release workflow
+
+The existing Android release workflow supports a manual, inputs-free dispatch
+from `master`:
+
+```text
+gh workflow run release.yml --ref master
+```
+
+Check for an active push-triggered producer run for the intended release before
+dispatching, and keep one active producer attempt per intended release. The
+dispatch runs the same Release Please action and canonical release resolver as
+a `master` push. Repository state can lead it to update the Release Please
+pull request, materialize an eligible empty draft and continue through the
+stable producer, or finish as a safe no-op. The job-level admission condition
+permits only `master` pushes and `master` manual dispatches; selecting another
+branch or ref skips the release job before checkout or credentialed steps.
+
+A manual dispatch can reach the protected `android-publication` environment.
+It does not grant publication approval: use the existing exact-artifact,
+functional-acceptance, and separate operator-approval requirements below
+before approving that environment.
+
 ## Exact protected inventory
 
 Repository secrets:
